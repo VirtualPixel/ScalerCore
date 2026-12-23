@@ -125,8 +125,8 @@ namespace ScalerCore
         }
 
         /// <summary>
-        /// Get the ScaleController for a game object, resolving through PlayerShrinkLink if
-        /// needed, and through a native respawn: an object that was swapped this level answers
+        /// Get the ScaleController for a game object, resolving through PlayerShrinkLink or an
+        /// EnemyParent if needed, and through a native respawn: an object that was swapped this level answers
         /// with the controller on the body that replaced it. Returns null if no controller is
         /// attached. Every other entry point here goes through this, so they all follow a swap.
         /// </summary>
@@ -138,6 +138,10 @@ namespace ScalerCore
             var moved = Redirects.Resolve(target.GetInstanceID());
             if (moved != null) return moved;
             if (target == null) return null;
+            // A spawn call hands back the EnemyParent, and the controller sits on the body below it.
+            var parent = target.GetComponent<EnemyParent>();
+            if (parent != null && parent.Enemy != null && parent.Enemy.Rigidbody != null)
+                target = parent.Enemy.Rigidbody.gameObject;
             return target.GetComponent<ScaleController>()
                 ?? target.GetComponent<PlayerShrinkLink>()?.Controller;
         }

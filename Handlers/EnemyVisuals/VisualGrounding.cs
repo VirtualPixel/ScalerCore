@@ -1,102 +1,114 @@
 using UnityEngine;
+using UnityEngine.Animations;
 
 namespace ScalerCore.Handlers.EnemyVisuals
 {
     /// <summary>
-    /// Keeps a scaled enemy mesh standing on the floor.
+    /// Keeps a scaled enemy mesh standing where its body stands.
     ///
-    /// Scaling a mesh around a pivot that sits above its feet moves the feet by
-    /// pivotToFeet * (ratio - 1): up when shrinking, down when growing. Cancelling that is a
-    /// small vertical nudge, and the only interesting part is what the nudge is measured FROM.
-    /// Plenty of enemies have their mesh transform rewritten every frame by something else:
-    /// Unity's NavMeshAgent owns the position of whichever transform it sits on, Enemy.Update
-    /// walks the whole enemy toward the host's networked position on every remote client, and
-    /// EnemyBowtieAnim / EnemyValuableThrowerAnim copy followTarget.position straight onto
-    /// their own transform. Nudging from a height captured at spawn pins those meshes at that
-    /// spawn height, so they float (or sink) as soon as the enemy reaches a floor at a
-    /// different level. GroundingTrack keeps that decision honest frame to frame.
+    /// A body rests on its own collider, so the bottom of that collider is the floor, whatever
+    /// the mesh is doing. At full size the mesh pivot sits some distance above that floor, and
+    /// scaled it has to sit that distance times the scale above it. The body does part of the
+    /// job by itself: a shrunken collider settles lower and takes the mesh along, a grown one
+    /// stands taller, a capped one stays put. What is left over is the lift.
     ///
-    /// Where the feet ARE matters just as much. An enemy that carries its own sole marker is
-    /// measured from that, because that marker is what the enemy's own navigation reads.
+    /// The floor used to be read off the lowest renderer, or off a marker on the soles, and the
+    /// body's own share was not taken out. That put Trudge a meter and a half into the ground
+    /// at double size and most shrunken enemies in it up to the knees.
     /// </summary>
     internal sealed class VisualGrounding
     {
-        // The body can still be inactive or half-built on the frame the enemy is first scaled,
-        // so the measurement retries until a character renderer shows up and then stops asking
-        // rather than walking the hierarchy for the rest of the session.
-        const int MeasureAttempts = 60;
+        GroundingTrack _x, _y, _z;
 
-        float _pivotToFeet;
-        bool  _measured;
-        int   _attempts;
-        GroundingTrack _track;
+        /// <summary>How far the body sits above the bottom of its colliders, at full size.</summary>
+        internal static float BodyHeight(Transform body)
+        {
+            float bottom = float.MaxValue;
+            foreach (var col in body.GetComponentsInChildren<Collider>())
+            {
+                // The player blocker shares the body but never touches the ground.
+                if (col.isTrigger || !col.enabled || col.GetComponent<PhysGrabObjectCollider>() == null) continue;
+                bottom = Mathf.Min(bottom, col.bounds.min.y);
+            }
+            return bottom < float.MaxValue ? body.position.y - bottom : 0f;
+        }
 
         /// <summary>
-        /// Distance from the mesh pivot down to its lowest rendered point, at full size.
-        /// Taken from the live renderers the first time the enemy is actually scaled rather
-        /// than at spawn: an enemy that enables part of its body later (an attached head, a
-        /// second rig) would otherwise be measured while none of it renders, and get no
-        /// grounding at all.
+        /// Where the mesh pivot belongs, asked of whatever moves the mesh and not of the mesh.
+        /// Right after a spawn or a teleport the mesh is still a frame behind its body, and
+        /// a height read off it then left Rugrat hanging meters up in the air.
         /// </summary>
-        void Measure(Transform animTarget, Transform? groundMarker, float ratio)
+        internal static Vector3 PivotRest(Transform mesh, Transform root)
         {
-            if (_measured || ratio <= 0f) return;
-            if (++_attempts > MeasureAttempts) { _measured = true; return; }
-
-            float markerY = 0f;
-            bool hasMarker = groundMarker != null;
-            if (hasMarker) markerY = groundMarker!.position.y;
-
-            // Character mesh only. Shadows, ground decals and particle effects are separate
-            // renderers that often sit below the feet and would inflate the distance, which
-            // lifts the enemy off the ground instead of planting it.
-            float lowest = 0f;
-            if (!hasMarker)
+            for (Transform t = mesh; t != null && t != root; t = t.parent)
             {
-                Renderer[] renderers = animTarget.GetComponentsInChildren<SkinnedMeshRenderer>();
-                if (renderers.Length == 0)
-                    renderers = animTarget.GetComponentsInChildren<MeshRenderer>();
-                if (renderers.Length == 0) return;
-
-                lowest = float.MaxValue;
-                foreach (var r in renderers)
-                    lowest = Mathf.Min(lowest, r.bounds.min.y);
+                Vector3? at = null;
+                if (t.TryGetComponent(out ParentConstraint pin) && pin.sourceCount > 0 && pin.GetSource(0).sourceTransform != null)
+                    at = pin.GetSource(0).sourceTransform.TransformPoint(pin.GetTranslationOffset(0));
+                else if (t.TryGetComponent(out SmoothConstraint smooth) && smooth.targetTransform != null)
+                    at = smooth.targetTransform.position;
+                else if (t.TryGetComponent(out EnemyValuableThrowerAnim rugrat))
+                    at = rugrat.followTarget.position;
+                else if (t.TryGetComponent(out EnemyBowtieAnim bowtie))
+                    at = bowtie.followTarget.position;
+                if (at.HasValue) return at.Value + (mesh.position - t.position);
             }
-
-            // Whatever we read sits `ratio` times further from the pivot than it does at full
-            // size, so dividing it back out gives the same number whatever the mesh happens to
-            // be scaled to when this finally runs.
-            _pivotToFeet = GroundingTrack.PivotToFeet(animTarget.position.y, lowest, markerY, hasMarker, ratio);
-            _measured = true;
+            return mesh.position;
         }
 
-        /// <summary>Nudge the mesh so its feet land where they would at full size.</summary>
-        internal void Apply(EnemyHandler.State state, float ratio)
+        internal void Apply(ScaleController ctrl, EnemyHandler.State state, float ratio)
         {
-            var animTarget = state.AnimTarget;
-            if (animTarget == null) return;
+            var mesh = state.AnimTarget;
+            if (mesh == null) return;
 
-            Measure(animTarget, state.GroundMarker, ratio);
-            if (_pivotToFeet == 0f) return;
+            Vector3 local = mesh.localPosition;
+            local = new Vector3(_x.Rest(local.x), _y.Rest(local.y), _z.Rest(local.z));
+            var parent = mesh.parent;
+            Vector3 rest = parent != null ? parent.TransformPoint(local) : local;
 
-            var pos = animTarget.localPosition;
-            pos.y = _track.Next(pos.y, _pivotToFeet, ratio);
-            animTarget.localPosition = pos;
+            // Along the body's own up, so a knocked over one keeps its mesh on it.
+            Transform body = ctrl._t;
+            Vector3 up = body.up;
+            float overBody = Vector3.Dot(rest - body.position, up);
+            float bodyScale = BodyScale(ctrl).y;
+
+            float lift = GroundingTrack.Lift(state.PivotHeight, state.BodyHeight, overBody, ratio, state.Hovers ? 1f : bodyScale);
+            Vector3 target = rest + up * lift;
+            Vector3 nudge = (parent != null ? parent.InverseTransformPoint(target) : target) - local;
+            mesh.localPosition = new Vector3(_x.Put(nudge.x), _y.Put(nudge.y), _z.Put(nudge.z));
         }
 
-        /// <summary>Put the mesh back at the height the game last had it, if our nudge is still there.</summary>
-        internal void Restore(Transform? animTarget)
+        internal static Vector3 BodyScale(ScaleController ctrl)
         {
-            if (animTarget == null) { Forget(); return; }
-            var pos = animTarget.localPosition;
-            if (_track.TryRelease(pos.y, out float restY))
+            Vector3 now = ctrl._t.localScale, full = ctrl.OriginalScale;
+            return new Vector3(now.x / full.x, now.y / full.y, now.z / full.z);
+        }
+
+        /// <summary>
+        /// Size the mesh. One that hangs under the body already gets the body's share of the
+        /// scale, and giving it the whole of it again made those enemies tiny or huge.
+        /// </summary>
+        internal static void ScaleMesh(ScaleController ctrl, EnemyHandler.State state, float ratio)
+        {
+            if (state.AnimTarget == null) return;
+            Vector3 scale = state.AnimOriginalScale * ratio;
+            if (state.MeshInBody)
             {
-                pos.y = restY;
-                animTarget.localPosition = pos;
+                Vector3 body = BodyScale(ctrl);
+                scale = new Vector3(scale.x / body.x, scale.y / body.y, scale.z / body.z);
             }
+            state.AnimTarget.localScale = scale;
         }
 
-        /// <summary>Drop the tracked height so the next scale reads the pose fresh.</summary>
-        internal void Forget() => _track.Forget();
+        /// <summary>Put the mesh back where the game last had it, if our nudge is still there.</summary>
+        internal void Restore(Transform? mesh)
+        {
+            if (mesh == null) return;
+            Vector3 pos = mesh.localPosition;
+            if (_x.TryRelease(pos.x, out float x)) pos.x = x;
+            if (_y.TryRelease(pos.y, out float y)) pos.y = y;
+            if (_z.TryRelease(pos.z, out float z)) pos.z = z;
+            mesh.localPosition = pos;
+        }
     }
 }

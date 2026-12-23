@@ -25,26 +25,24 @@ namespace ScalerCore.Handlers.EnemyVisuals
         public object? Setup(ScaleController ctrl, EnemyHandler.State state, EnemyParent ep)
         {
             var huggerState = new HuggerState();
+            Transform enable = ctrl._t.parent;
 
             // Find the Visuals sibling of the Rigidbody within Enable.
-            // It's a direct child of AnimTarget (Enable) that is NOT the RB
+            // It's a direct child of Enable that is NOT the RB
             // and NOT the Controller, and has renderers in its children.
-            if (state.AnimTarget != null)
+            foreach (Transform child in enable)
             {
-                foreach (Transform child in state.AnimTarget)
-                {
-                    if (child.GetComponent<EnemyRigidbody>() != null) continue;
-                    if (child.GetComponentInChildren<Renderer>() == null) continue;
+                if (child.GetComponent<EnemyRigidbody>() != null) continue;
+                if (child.GetComponentInChildren<Renderer>() == null) continue;
 
-                    huggerState.VisualsTransform = child;
-                    huggerState.VisualsOriginalScale = child.localScale;
-                    huggerState.VisualsOriginalLocalPos = child.localPosition;
-                    Plugin.Log.LogDebug($"[SC]   HeartHugger: visual root={child.name}  localPos={child.localPosition}");
-                    break;
-                }
+                huggerState.VisualsTransform = child;
+                huggerState.VisualsOriginalScale = child.localScale;
+                huggerState.VisualsOriginalLocalPos = child.localPosition;
+                Plugin.Log.LogDebug($"[SC]   HeartHugger: visual root={child.name}  localPos={child.localPosition}");
+                break;
             }
 
-            // Find COLLIDER Segment GOs outside AnimTarget
+            // Find COLLIDER Segment GOs outside Enable
             huggerState.SegmentColliders = new List<Transform>();
             huggerState.SegmentOriginalScales = new List<Vector3>();
             huggerState.SegmentOriginalLocalPositions = new List<Vector3>();
@@ -53,7 +51,7 @@ namespace ScalerCore.Handlers.EnemyVisuals
             {
                 if (col.gameObject.layer != 10) continue;
                 if (!col.gameObject.name.Contains("Segment")) continue;
-                if (state.AnimTarget != null && col.transform.IsChildOf(state.AnimTarget)) continue;
+                if (col.transform.IsChildOf(enable)) continue;
 
                 huggerState.SegmentColliders.Add(col.transform);
                 huggerState.SegmentOriginalScales.Add(col.transform.localScale);

@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.1.2
+
+- Monsters stand on the floor at any size, small or big. Trudge and the Cleanup Crew were the
+  worst sinkers. The height comes off the monster's own body now instead of a guess per monster.
+- The pony works. Shrunk it fell apart into loose legs, grown it hung in the air with them
+  crumpled up. Now it just walks.
+- Monsters weigh what they should. Gnomes got scaled from the wrong weight and stayed that heavy
+  after, which is why big ones couldn't get up stairs.
+- Jumps and lunges go as far as they normally do. Big monsters barely hopped and small ones
+  jumped into the ceiling.
+- Big monsters fit through doors and stop shaking under low ceilings. Walls only feel their
+  normal size now, you still get the big one.
+- The bigger a monster is, the louder, deeper and echoier it gets. It used to stop getting louder
+  once it was grown at all.
+- Elsa can get mad when she's big. A boss sized one never found room to change, and once she was
+  big she looked for you from ankle height.
+- Tick and Gambit no longer get scaled twice.
+- Going back to normal size really gets there, some were left about 1% off.
+- A mod that scales a monster the moment it spawns doesn't lose it anymore, and you can hand
+  `ScaleManager` the `EnemyParent` you got from the spawn.
+- No more log spam about `feetTransform`.
+
 ## 1.1.1
 
 - New icon with a border. The code is the same as 1.1.0.

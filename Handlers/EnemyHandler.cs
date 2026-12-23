@@ -1,4 +1,4 @@
-using HarmonyLib;
+using ScalerCore.Utilities;
 using System.Collections.Generic;
 using UnityEngine;
 
@@ -24,9 +24,19 @@ namespace ScalerCore.Handlers
 
             // Visual
             internal Transform? AnimTarget;
-            // The enemy's own sole marker, when it has one and it rides the mesh (see
-            // VisualGrounding). Null means the grounding falls back to the renderers.
-            internal Transform? GroundMarker;
+            // The mesh hangs somewhere under the body, so the body's scale is already in it.
+            internal bool MeshInBody;
+            // Held up by its follow target instead of standing, so its body doesn't settle.
+            internal bool Hovers;
+            // Body above the bottom of its colliders, at full size.
+            internal float BodyHeight;
+            // Mesh pivot above the bottom of the colliders, at full size.
+            internal float PivotHeight;
+            // The visual handler has run since the last restore.
+            internal bool VisualsScaled;
+            // What a grown one meets the level with, null while it isn't grown.
+            internal EnemyLevelBody? LevelBody;
+            internal bool? WantsLevelBody;
             internal Vector3 AnimOriginalScale;
             internal Vector3 AnimOriginalLocalPos;
             internal EnemyBombThrowerHead? BtHead;
@@ -38,6 +48,8 @@ namespace ScalerCore.Handlers
             // Vision origin held at its vanilla offset from the body while grown.
             internal Transform? VisionTransform;
             internal Vector3 VisionLocalOffset;
+            // Where the eye sat at setup, where the animation has it now, and where we left it.
+            internal Vector3 EyeStart, EyeAnimated, EyeHeld;
 
             // Saved originals
             internal float OriginalDefaultSpeed;
@@ -46,6 +58,7 @@ namespace ScalerCore.Handlers
             internal float OriginalSpeedIdle;
             internal float OriginalRotSpeedChase;
             internal float OriginalRotSpeedIdle;
+            internal float OriginalCustomGravity;
             internal GrabForce? OriginalGrabForce;
 
             // Attack/reach decision distances scaled with the body (see ReachFields)
@@ -104,7 +117,8 @@ namespace ScalerCore.Handlers
             // physics body, causing double-scaling, HeartHugger, Shadow/Loom hit this).
             while (bestVisual != null
                    && bestVisual.parent != null
-                   && bestVisual.parent != ep.transform)
+                   && bestVisual.parent != ep.transform
+                   && bestVisual.parent != ctrl._t)
             {
                 int current = bestVisual.GetComponentsInChildren<Renderer>().Length;
                 int parent  = bestVisual.parent.GetComponentsInChildren<Renderer>().Length;
@@ -134,15 +148,35 @@ namespace ScalerCore.Handlers
                 }
             }
 
+            // Never a container with the body in it: the body has its own scale, and Tick got
+            // both. Go down to the biggest branch beside it, or into the body if that is where
+            // the mesh is.
+            while (bestVisual != null && ctrl._t.IsChildOf(bestVisual))
+            {
+                Transform? branch = null;
+                int most = 0;
+                foreach (Transform child in bestVisual)
+                {
+                    int r = child.GetComponentsInChildren<Renderer>().Length;
+                    if (r > most) { most = r; branch = child; }
+                }
+                bestVisual = branch;
+            }
+
             if (bestVisual != null)
             {
                 state.AnimTarget           = bestVisual;
                 state.AnimOriginalScale    = state.AnimTarget.localScale;
                 state.AnimOriginalLocalPos = state.AnimTarget.localPosition;
             }
-            state.GroundMarker = FindGroundMarker(ep, state.AnimTarget);
+            state.MeshInBody = state.AnimTarget != null && state.AnimTarget.IsChildOf(ctrl._t);
+            state.BodyHeight = EnemyVisuals.VisualGrounding.BodyHeight(ctrl._t);
+            if (state.AnimTarget != null)
+                state.PivotHeight = state.BodyHeight + Vector3.Dot(
+                    EnemyVisuals.VisualGrounding.PivotRest(state.AnimTarget, ep.transform) - ctrl._t.position, ctrl._t.up);
             state.NavAgent  = ep.GetComponentInChildren<EnemyNavMeshAgent>();
             state.EnemyRb   = ctrl.GetComponent<EnemyRigidbody>();
+            state.Hovers    = !state.EnemyRb.gravity;
 
             // BombThrower: track the throwable head (has its own Rigidbody).
             var headComp = ep.GetComponentInChildren<EnemyBombThrowerHead>(includeInactive: true);
@@ -164,6 +198,7 @@ namespace ScalerCore.Handlers
             if (vision != null && vision.VisionTransform != null)
             {
                 state.VisionTransform = vision.VisionTransform;
+                state.EyeStart = state.EyeAnimated = state.EyeHeld = vision.VisionTransform.localPosition;
                 state.VisionLocalOffset =
                     Quaternion.Inverse(ctrl._t.rotation) * (vision.VisionTransform.position - ctrl._t.position);
             }
@@ -177,28 +212,6 @@ namespace ScalerCore.Handlers
             ctrl.HandlerState = state;
         }
 
-        // Four of the enemy scripts hand the game a transform sitting on their soles and
-        // navigate off it rather than off the body. They share no base class and the field is
-        // the only thing they have in common, so take it by name off whichever script the
-        // enemy runs. It is only worth having when it rides the mesh we scale; a marker
-        // parented anywhere else keeps its vanilla height on its own.
-        const string GroundMarkerField = "feetTransform";
-
-        static Transform? FindGroundMarker(EnemyParent ep, Transform? animTarget)
-        {
-            if (animTarget == null) return null;
-            var brain = ep.Enemy != null ? ep.Enemy.gameObject : ep.gameObject;
-            foreach (var mb in brain.GetComponents<MonoBehaviour>())
-            {
-                if (mb == null) continue;
-                var field = AccessTools.Field(mb.GetType(), GroundMarkerField);
-                if (field == null || field.FieldType != typeof(Transform)) continue;
-                var marker = field.GetValue(mb) as Transform;
-                if (marker != null && marker.IsChildOf(animTarget)) return marker;
-            }
-            return null;
-        }
-
         /// <summary>
         /// NavMesh speed/radius + grab force + follow force scaling at shrink time.
         /// </summary>
@@ -210,20 +223,44 @@ namespace ScalerCore.Handlers
         static readonly string[] ReachFields =
         {
             "handMoveDistance", "slapDistance",   // EnemyShadow (Loom)
+            // EnemySnatcher
+            "frontPunchRange", "backKickSenseDistance", "backKickApproachDistance", "tongueAttackRange",
+            "chasePlayerDistance", "defensiveAttackRange", "jumpLandHurtRadius",
+            "frontPunchHoofRadius", "backKickHoofRadius",
         };
+
+        // Jump pushes are fixed amounts too, so a boss hopped lower than a normal one and got
+        // stuck on stairs, and a small one shot up to the ceiling.
+        static readonly string[] JumpFields =
+        {
+            nameof(EnemyJump.surfaceJumpForceUp), nameof(EnemyJump.surfaceJumpForceSide),
+            nameof(EnemyJump.stuckJumpForceUp), nameof(EnemyJump.stuckJumpForceSide),
+            nameof(EnemyJump.gapJumpForceUp), nameof(EnemyJump.gapJumpForceForward),
+        };
+
+        static float ScaledMass(ScaleController ctrl) =>
+            Mathf.Clamp(ctrl._originalMass * ctrl._options.Factor, 0.5f, ctrl._options.MassCap);
+
+        /// <summary>How heavy it is now next to its normal self, 1 when it is not scaled.</summary>
+        internal static float MassRatio(ScaleController? ctrl)
+        {
+            if (ctrl == null || !ctrl.IsScaled || ctrl._options.PreserveMass || ctrl._originalMass <= 0f) return 1f;
+            return ScaledMass(ctrl) / ctrl._originalMass;
+        }
 
         static void ScaleReachFields(ScaleController ctrl, State state)
         {
             if (state.ScaledReachFields != null) return;   // rescale: keep first originals
             var root = ctrl.GetComponentInParent<EnemyParent>();
             if (root == null) return;
-            float f = ctrl._options.Factor;
             var scaled = new List<ItemHandler.ScaledField>();
             foreach (var mb in root.GetComponentsInChildren<MonoBehaviour>(true))
             {
                 if (mb == null) continue;
                 var type = mb.GetType();
-                foreach (var name in ReachFields)
+                bool jump = mb is EnemyJump;
+                float f = jump ? MassRatio(ctrl) : ctrl._options.Factor;
+                foreach (var name in jump ? JumpFields : ReachFields)
                 {
                     var fi = type.GetField(name, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
                     if (fi == null || fi.FieldType != typeof(float)) continue;
@@ -320,10 +357,17 @@ namespace ScalerCore.Handlers
                 state.OriginalRotSpeedChase = state.EnemyRb.rotationSpeedChase;
                 state.OriginalRotSpeedIdle  = state.EnemyRb.rotationSpeedIdle;
                 float ff = ctrl._options.Factor * ctrl._options.Factor;
-                state.EnemyRb.positionSpeedChase = state.OriginalSpeedChase * ff;
-                state.EnemyRb.positionSpeedIdle  = state.OriginalSpeedIdle  * ff;
+                // A grown one gets the push its weight asks for. More than that and it overshoots
+                // and shakes.
+                float push = ctrl._options.Factor > 1f ? MassRatio(ctrl) : ff;
+                state.EnemyRb.positionSpeedChase = state.OriginalSpeedChase * push;
+                state.EnemyRb.positionSpeedIdle  = state.OriginalSpeedIdle  * push;
                 state.EnemyRb.rotationSpeedChase = state.OriginalRotSpeedChase * ff;
                 state.EnemyRb.rotationSpeedIdle  = state.OriginalRotSpeedIdle  * ff;
+
+                // A plain force, so a light one was slammed down and a heavy one floated.
+                state.OriginalCustomGravity = state.EnemyRb.customGravity;
+                state.EnemyRb.customGravity = state.OriginalCustomGravity * MassRatio(ctrl);
 
                 Plugin.Log.LogDebug($"[SC]   grabForce {origAmount:F2} → {state.MiniGrabForce.amount:F2}");
                 Plugin.Log.LogDebug($"[SC]   posSpeedChase {state.OriginalSpeedChase:F2} → {state.EnemyRb.positionSpeedChase:F2}  posSpeedIdle {state.OriginalSpeedIdle:F2} → {state.EnemyRb.positionSpeedIdle:F2}");
@@ -379,6 +423,7 @@ namespace ScalerCore.Handlers
                 state.EnemyRb.positionSpeedIdle  = state.OriginalSpeedIdle;
                 state.EnemyRb.rotationSpeedChase = state.OriginalRotSpeedChase;
                 state.EnemyRb.rotationSpeedIdle  = state.OriginalRotSpeedIdle;
+                state.EnemyRb.customGravity      = state.OriginalCustomGravity;
             }
 
             // Visual handler restore, only after the transition animation completes.
@@ -387,7 +432,28 @@ namespace ScalerCore.Handlers
             // Exception: bonk is instant, restore immediately so the mesh doesn't
             // stay stuck at shrunken scale (especially with HandlerOwnsScale).
             if (isBonk || !ctrl._transitioning)
-                state.VisualHandler?.OnRestore(ctrl, state, state.VisualState);
+                RestoreVisuals(ctrl, state);
+        }
+
+        // Elsa's eye goes up a meter and a half when she turns big, so what the animation adds
+        // counts on top of where it started.
+        static void HoldEye(ScaleController ctrl, State state, Transform eye)
+        {
+            if (eye.localPosition != state.EyeHeld) state.EyeAnimated = eye.localPosition;
+            Quaternion turn = eye.parent != null ? eye.parent.rotation : Quaternion.identity;
+            eye.position = ctrl._t.position + ctrl._t.rotation * state.VisionLocalOffset
+                         + turn * (state.EyeAnimated - state.EyeStart);
+            state.EyeHeld = eye.localPosition;
+        }
+
+        static void RestoreVisuals(ScaleController ctrl, State state)
+        {
+            if (state.VisionTransform != null && state.VisionTransform.localPosition == state.EyeHeld)
+                state.VisionTransform.localPosition = state.EyeHeld = state.EyeAnimated;
+            state.VisualsScaled = false;
+            state.LevelBody?.Remove();
+            state.LevelBody = null;
+            state.VisualHandler?.OnRestore(ctrl, state, state.VisualState);
         }
 
         /// <summary>
@@ -400,7 +466,7 @@ namespace ScalerCore.Handlers
             // Re-enforce our target mass every frame while shrunken.
             if (ctrl._rb != null && !ctrl._options.PreserveMass)
             {
-                float wanted = Mathf.Clamp(ctrl._originalMass * ctrl._options.Factor, 0.5f, ctrl._options.MassCap);
+                float wanted = ScaledMass(ctrl);
                 if (Mathf.Abs(ctrl._rb.mass - wanted) > 0.001f)
                     ctrl._rb.mass = wanted;
             }
@@ -420,10 +486,23 @@ namespace ScalerCore.Handlers
             var state = (State?)ctrl.HandlerState;
             if (state == null) return;
             if (ctrl.OriginalScale.x == 0f) return;
-            if (!ctrl.IsScaled && !ctrl._transitioning) return;
+            if (!ctrl.IsScaled && !ctrl._transitioning)
+            {
+                // The way back to full size just ended. The last step lands on the target
+                // without another pass here, so without this it stayed a percent off for good.
+                if (state.VisualsScaled) RestoreVisuals(ctrl, state);
+                return;
+            }
+            state.VisualsScaled = true;
             // Use _animScale for ratio, it tracks intended scale even when
             // HandlerOwnsScale is true and _t.localScale isn't being updated.
             float ratio = ctrl._animScale.x / ctrl.OriginalScale.x;
+
+            if (ctrl._options.Factor > 1f && (state.WantsLevelBody ??= EnemyLevelBody.Suits(state.EnemyRb.enemy)))
+            {
+                state.LevelBody ??= new EnemyLevelBody(ctrl, state);
+                state.LevelBody.Sync(ctrl);
+            }
 
             if (state.VisualHandler != null)
                 state.VisualHandler.OnLateUpdate(ctrl, state, state.VisualState, ratio);
@@ -431,8 +510,7 @@ namespace ScalerCore.Handlers
             // Hold the vision origin at its vanilla position when grown (so the eye point
             // doesn't ride up into a ceiling). Grow-only; shrinking leaves it alone.
             if (state.VisionTransform != null && ctrl._options.Factor > 1f)
-                state.VisionTransform.position =
-                    ctrl._t.position + ctrl._t.rotation * state.VisionLocalOffset;
+                HoldEye(ctrl, state, state.VisionTransform);
         }
 
         /// <summary>
@@ -443,8 +521,7 @@ namespace ScalerCore.Handlers
             var state = (State?)ctrl.HandlerState;
             if (state == null) return;
 
-            if (state.VisualHandler != null)
-                state.VisualHandler.OnRestore(ctrl, state, state.VisualState);
+            RestoreVisuals(ctrl, state);
         }
     }
 }

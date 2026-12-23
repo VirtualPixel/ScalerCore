@@ -411,25 +411,21 @@ namespace ScalerCoreProbe
             return false;
         }
 
-        // ScalerCore keeps the mesh transform and the sole marker on an internal handler state.
-        // The probe has to read exactly those two to measure what the grounding adjusts, so it
+        // ScalerCore keeps the mesh transform on an internal handler state.
+        // The probe has to read exactly that one to measure what the grounding adjusts, so it
         // reaches in rather than measuring some other transform that happens to be nearby.
         static FieldInfo? _handlerStateField;
         static FieldInfo? _animTargetField;
-        static FieldInfo? _groundMarkerField;
 
-        static void Resolve(ScaleController? ctrl, out Transform? animTarget, out Transform? marker)
+        static void Resolve(ScaleController? ctrl, out Transform? animTarget)
         {
             animTarget = null;
-            marker = null;
             if (ctrl == null) return;
             _handlerStateField ??= AccessTools.Field(typeof(ScaleController), "HandlerState");
             object? state = _handlerStateField?.GetValue(ctrl);
             if (state == null) return;
             _animTargetField   ??= AccessTools.Field(state.GetType(), "AnimTarget");
-            _groundMarkerField ??= AccessTools.Field(state.GetType(), "GroundMarker");
             animTarget = _animTargetField?.GetValue(state) as Transform;
-            marker     = _groundMarkerField?.GetValue(state) as Transform;
         }
 
         void Measure(EnemyParent ep, ScaleController? ctrl, Row row)
@@ -444,7 +440,7 @@ namespace ScalerCoreProbe
             if (e.HasJump && (e.Jump.jumping || e.Jump.jumpingDelay || e.Jump.landDelay)) { row.Skipped++; row.Reasons.Add("jumping"); return; }
             if (e.HasGrounded && !e.Grounded.grounded) { row.Skipped++; row.Reasons.Add("airborne"); return; }
 
-            Resolve(ctrl, out Transform? animTarget, out Transform? marker);
+            Resolve(ctrl, out Transform? animTarget);
             Transform visual = animTarget != null ? animTarget : ep!.transform;
 
             // The same renderer choice VisualGrounding makes: character mesh only, because
@@ -457,17 +453,13 @@ namespace ScalerCoreProbe
                 if (r != null && r.enabled) lowest = Mathf.Min(lowest, r.bounds.min.y);
             bool hasRender = lowest < float.MaxValue;
 
-            bool hasMarker = marker != null;
-            if (!hasMarker && !hasRender) { row.Skipped++; row.Reasons.Add("nothing rendered"); return; }
+            if (!hasRender) { row.Skipped++; row.Reasons.Add("nothing rendered"); return; }
 
             Transform centre = e.CenterTransform != null ? e.CenterTransform : ep!.transform;
             if (!FloorUnder(ep!, centre.position, out float floorY)) { row.Skipped++; row.Reasons.Add("no floor under it"); return; }
 
-            // The marker wins when the enemy carries one, because that is the point its own
-            // navigation steers from and the one ScalerCore grounds to.
-            float feet = hasMarker ? marker!.position.y : lowest;
-            row.Source = hasMarker ? "feet marker" : "renderers";
-            row.Add(feet - floorY);
+            row.Source = "renderers";
+            row.Add(lowest - floorY);
 
             if (e.HasNavMeshAgent && e.NavMeshAgent.Agent != null && e.NavMeshAgent.Agent.enabled)
                 row.AddAgent(e.NavMeshAgent.Agent.transform.position.y - floorY);
@@ -475,7 +467,7 @@ namespace ScalerCoreProbe
             if (animTarget != null)
                 row.AddMesh(animTarget.localPosition.y);
 
-            _log.LogDebug($"[Probe] {row.Level} {row.Enemy} x{row.ScaleText} feet={feet - floorY:0.000} floor={floorY:0.00} source={row.Source} meshLocalY={(animTarget != null ? animTarget.localPosition.y : 0f):0.000} state={e.CurrentState}");
+            _log.LogDebug($"[Probe] {row.Level} {row.Enemy} x{row.ScaleText} feet={lowest - floorY:0.000} floor={floorY:0.00} source={row.Source} meshLocalY={(animTarget != null ? animTarget.localPosition.y : 0f):0.000} state={e.CurrentState}");
         }
 
         // Straight down on Default, the layer the game's own floor casts use, skipping anything
@@ -514,8 +506,8 @@ namespace ScalerCoreProbe
             sb.AppendLine($"Scales: {JoinScales()}  ");
             sb.AppendLine($"Sink limit {SinkLimit:0.00} m below the floor, float limit {FloatLimit:0.00} m above it, {HoldSeconds:0}s held per scale, sampled every {SampleStep:0.0}s.");
             sb.AppendLine();
-            sb.AppendLine("Feet offset is the enemy's feet minus the floor under it: the sole marker when the enemy");
-            sb.AppendLine("carries one, otherwise the lowest point of its character renderers. Negative is sunk into");
+            sb.AppendLine("Feet offset is the enemy's feet minus the floor under it: the lowest point");
+            sb.AppendLine("of its character renderers. Negative is sunk into");
             sb.AppendLine("the floor, positive is hovering over it. Agent offset is the NavMeshAgent's own height over");
             sb.AppendLine("the same floor. Mesh Y is the local height ScalerCore's grounding writes on the mesh.");
             sb.AppendLine("Shrink factors go through ScaleOptions.Default and grow factors through ScaleOptions.Growth,");

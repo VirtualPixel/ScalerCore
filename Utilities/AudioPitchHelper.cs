@@ -29,6 +29,13 @@ namespace ScalerCore.Utilities
         static float ReverbMult(float presence) => 1f + GrowReverbBoost * Mathf.Clamp01(presence);
         static float FalloffMult(float factor, float presence) => Mathf.Lerp(1f, factor, Mathf.Clamp01(presence));
 
+        // Monsters keep getting louder, deeper and echoier the bigger they are. Unity takes a
+        // reverb mix up to 1.1, and that last bit past 1 is steep, so it only creeps in.
+        static float MonsterPitch(float factor) => Mathf.Max(0.42f, Mathf.Pow(factor, -0.7f));
+        static float MonsterVolume(float factor, float presence) => 1f + 0.35f * factor * Mathf.Clamp01(presence);
+        static float MonsterReverb(float factor, float presence) =>
+            1f + Mathf.Min(0.08f, 0.05f * (factor - 1f)) * Mathf.Clamp01(presence);
+
         // Per-instance state, populated at shrink, cleared at expand.
         Sound[]?  _pitchedSounds;
         float[]?  _soundOriginalPitch;
@@ -110,8 +117,12 @@ namespace ScalerCore.Utilities
             if (_pitchedSounds != null) RestorePitch();
 
             var sw = System.Diagnostics.Stopwatch.StartNew();
-            float mult = PitchMult(factor);
             bool grown = factor > 1f;
+            bool monster = grown && searchRoot is EnemyParent;
+            float mult = monster ? MonsterPitch(factor) : PitchMult(factor);
+            float volume = monster ? MonsterVolume(factor, presence) : VolumeMult(presence);
+            float reverb = monster ? MonsterReverb(factor, presence) : ReverbMult(presence);
+            float reverbCap = monster ? 1.1f : 1f;
             _pitchedSounds           = GatherSounds(searchRoot);
             _soundOriginalPitch      = _pitchedSounds.Select(s => s.Pitch).ToArray();
             _soundOriginalLoopPitch  = _pitchedSounds.Select(s => s.LoopPitch).ToArray();
@@ -135,9 +146,9 @@ namespace ScalerCore.Utilities
 
                 if (grown)
                 {
-                    s.Volume = Mathf.Min(1f, _soundOriginalVolume[i] * VolumeMult(presence));
-                    s.LoopVolume = Mathf.Min(1f, _soundOriginalLoopVolume[i] * VolumeMult(presence));
-                    s.ReverbMix = Mathf.Min(1f, _soundOriginalReverb[i] * ReverbMult(presence));
+                    s.Volume = Mathf.Min(1f, _soundOriginalVolume[i] * volume);
+                    s.LoopVolume = Mathf.Min(1f, _soundOriginalLoopVolume[i] * volume);
+                    s.ReverbMix = Mathf.Min(reverbCap, _soundOriginalReverb[i] * reverb);
                 }
 
                 // Immediately apply to any currently-playing loop source so it doesn't

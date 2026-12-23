@@ -219,7 +219,7 @@ namespace ScalerCore
                 $"  mass={(_rb != null ? _rb.mass.ToString("F2") : "none")}" +
                 $"  animTarget={(enemyState?.AnimTarget != null ? enemyState.AnimTarget.gameObject.name : "NONE")}" +
                 $"  navAgent={(enemyState?.NavAgent != null ? "yes" : "no")}" +
-                $"  groundMarker={(enemyState?.GroundMarker != null ? enemyState.GroundMarker.gameObject.name : "none")}");
+                $"  bodyHeight={enemyState?.BodyHeight:F2}  pivotHeight={enemyState?.PivotHeight:F2}  meshInBody={enemyState?.MeshInBody}");
 
             // Apply a shrink RPC that arrived before init finished (late-spawned networked
             // object: the host's RPC landed in the same pass the object instantiated). It was
@@ -562,6 +562,16 @@ namespace ScalerCore
             return r;
         }
 
+        // What the game treats as this object's full weight. Read when a scale starts, not at
+        // Start: NotValuableObject puts the monster's real mass on after our Start has run, so
+        // the gnomes were scaled from the prefab's 3 instead of the 0.65 they walk with, too
+        // heavy for their own legs, and stayed that heavy once restored.
+        void ReadFullMass()
+        {
+            if (!IsScaled && _physGrabObject != null && _physGrabObject.massOriginal > 0f)
+                _originalMass = _physGrabObject.massOriginal;
+        }
+
         // PhysGrabObject keeps its own massOriginal and ResetMass() writes it
         // back to rb.mass whenever an alter-mass episode ends, silently undoing
         // the scaled mass mid-session (why some grown valuables stopped feeling
@@ -588,17 +598,23 @@ namespace ScalerCore
             _pgoVanillaMassOriginal = 0f;
         }
 
+        bool _disabledBefore;
+
         // Enemies despawn via SetActive(false), the same GO is re-enabled on respawn.
         // Restore scale here so respawned enemies aren't still shrunken.
         public override void OnDisable()
         {
             base.OnDisable();
+            // The game switches every new enemy off a moment after creating it, then spawns it
+            // for real. A mod that scaled it as it was created still means that spawn.
+            bool settingUp = !_disabledBefore;
+            _disabledBefore = true;
             if (!IsScaled || Handler is not Handlers.EnemyHandler) return;
 
             // Put the session away before it is torn down. Only the host acts on it: it
             // re-dispatches on the way back in, which is what carries the size to the clients
             // again, so a client keeping a copy would only give it a second opinion.
-            _respawnSession = _options.KeepThroughRespawn && SemiFunc.IsMasterClientOrSingleplayer()
+            _respawnSession = (_options.KeepThroughRespawn || settingUp) && SemiFunc.IsMasterClientOrSingleplayer()
                 ? _options
                 : null;
 
@@ -786,6 +802,7 @@ namespace ScalerCore
             if (options.Speed  <= 0f) options.Speed  = ScaleOptions.Default.Speed;
             _options = options;
             _invertedActive = _options.InvertedMode;
+            ReadFullMass();
             IsScaled = true;
             _shrinkTimer = _options.Duration;
             if (_shrinkTimer < 0f) _shrinkTimer = 0f;
@@ -1135,6 +1152,7 @@ namespace ScalerCore
         void ApplySessionLocal(Vector3 target)
         {
             float f = _options.Factor;
+            ReadFullMass();
             IsScaled = true;
             Scaled.Add(this);
             if (_rb != null && !_isItem && !_options.PreserveMass) _rb.mass = Mathf.Clamp(_originalMass * f, 0.5f, _options.MassCap);

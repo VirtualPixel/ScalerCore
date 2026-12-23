@@ -1,9 +1,8 @@
 namespace ScalerCore.Handlers.EnemyVisuals
 {
     /// <summary>
-    /// Default visual scaling: AnimTarget.localScale + BtHead.localScale, plus grounding so
-    /// the mesh stays on the floor when the collider is capped smaller. Used for all enemies
-    /// without a specific override.
+    /// Default visual scaling: the mesh, the throwable head when there is one, and grounding
+    /// so the mesh stands where the body does. Used for all enemies without an override.
     /// </summary>
     internal class DefaultVisualHandler : IEnemyVisualHandler
     {
@@ -11,13 +10,11 @@ namespace ScalerCore.Handlers.EnemyVisuals
 
         public void OnLateUpdate(ScaleController ctrl, EnemyHandler.State state, object? visualState, float ratio)
         {
-            if (state.AnimTarget != null)
-                state.AnimTarget.localScale = state.AnimOriginalScale * ratio;
-
+            VisualGrounding.ScaleMesh(ctrl, state, ratio);
             if (state.BtHead != null)
                 state.BtHead.transform.localScale = state.BtHeadOriginalScale * ratio;
 
-            (visualState as VisualGrounding)?.Apply(state, ratio);
+            (visualState as VisualGrounding)?.Apply(ctrl, state, ratio);
         }
 
         public void OnRestore(ScaleController ctrl, EnemyHandler.State state, object? visualState)

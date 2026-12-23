@@ -31,8 +31,7 @@ namespace ScalerCore.Handlers.EnemyVisuals
         public void OnLateUpdate(ScaleController ctrl, EnemyHandler.State state, object? visualState, float ratio)
         {
             // Scale the enemy mesh like DefaultVisualHandler.
-            if (state.AnimTarget != null)
-                state.AnimTarget.localScale = state.AnimOriginalScale * ratio;
+            VisualGrounding.ScaleMesh(ctrl, state, ratio);
 
             if (state.BtHead != null)
                 state.BtHead.transform.localScale = state.BtHeadOriginalScale * ratio;
@@ -40,7 +39,7 @@ namespace ScalerCore.Handlers.EnemyVisuals
             if (visualState is not BirthdayBoyState bb) return;
 
             // Keep the mesh feet on the floor.
-            bb.Grounding.Apply(state, ratio);
+            bb.Grounding.Apply(ctrl, state, ratio);
 
             // Scale all active balloons to match.
             if (bb.BirthdayBoy == null) return;

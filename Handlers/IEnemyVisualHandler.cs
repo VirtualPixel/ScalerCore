@@ -5,7 +5,7 @@ namespace ScalerCore.Handlers
     /// <summary>
     /// Per-enemy-type strategy for visual scaling.
     /// Plugs into EnemyHandler to handle AnimTarget/mesh adjustments
-    /// that vary across enemy types (sinkers, heart hugger, shadow, etc.).
+    /// that vary across enemy types (heart hugger, shadow, etc.).
     /// </summary>
     internal interface IEnemyVisualHandler
     {
@@ -77,22 +77,16 @@ namespace ScalerCore.Handlers
             if (_registered) return;
             _registered = true;
 
-            var sinker      = new EnemyVisuals.SinkerVisualHandler();
-            var floater     = new EnemyVisuals.SinkerVisualHandler(groundOnGrow: false);
             var heartHug    = new EnemyVisuals.HeartHuggerVisualHandler();
             var loom        = new EnemyVisuals.LoomVisualHandler();
             var tricycle    = new EnemyVisuals.TricycleVisualHandler();
             var birthdayBoy = new EnemyVisuals.BirthdayBoyVisualHandler();
 
-            _overrides["Tumbler"]      = sinker;
-            _overrides["Floater"]      = floater;
-            _overrides["Runner"]       = sinker;
-            _overrides["Slow Walker"]  = sinker;
-            _overrides["Elsa"]         = sinker;
             _overrides["Heart Hugger"] = heartHug;
             _overrides["Shadow"]       = loom;
             _overrides["Tricycle"]     = tricycle;
             _overrides["Birthday boy"] = birthdayBoy;
+            _overrides["Snatcher"]     = new EnemyVisuals.SnatcherVisualHandler();
         }
     }
 }
